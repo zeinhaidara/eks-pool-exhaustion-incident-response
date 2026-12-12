@@ -119,7 +119,7 @@ def main():
     waiting = max(p["pool"]["waiting"] for p in simlib.pool_metrics())
     expect("pool waiting > 0", waiting > 0, f"max waiting={waiting}")
     cpu = simlib.db_cpu_percent()
-    expect("DB CPU low", cpu < 0, f"{cpu}%")   # DELIBERATELY BROKEN: proves CI can go red
+    expect("DB CPU low", cpu < 25, f"{cpu}%")
     run("make triage", env={"EVIDENCE_DIR": f"{EVIDENCE}/triage", "TRIAGE_SINCE": "20s"})
     app_first = simlib.gateway_window(30)[INGEST]["status"]   # whole app-first phase, not one 10 s window
 
