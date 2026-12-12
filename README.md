@@ -59,5 +59,5 @@ Evidence from one `make evidence` run: [triage](evidence/triage/triage.txt), [or
 This is a simulation, not EKS.
 - Compose stands in for Kubernetes and ArgoCD; a deploy is a container recreate.
 - The services are Python, not a JVM, with a small custom pool.
-- The 5xx rate is load-sensitive near pool capacity. In `app-first`, 504s still outnumber 500s.
+- The 5xx rate is load-sensitive near pool capacity. In `app-first`, 504s still outnumber 500s. At 3 req/s, 35–41% of ingest requests still fail, all as 504s with no pool saturation (three retries exceed the gateway timeout on their own); at 12 req/s the pools are full with about 95 waiters per replica and 80% fail, mostly as the app's own 500s.
 - Timings are compressed by `TIME_SCALE`. Tests assert bands, not exact timings.
