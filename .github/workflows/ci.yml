@@ -1,0 +1,96 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main, "feat/**"]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: ruff
+        run: pip install --quiet ruff==0.17.7 && ruff check sim tools tests
+      - name: hadolint
+        run: docker run --rm -i hadolint/hadolint:v2.16.1 < Dockerfile
+      - name: docker compose config
+        run: docker compose config --quiet
+
+  banned-terms:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: tracked files and paths must not match the BANNED_TERMS secret
+        env:
+          BANNED_TERMS: ${{ secrets.BANNED_TERMS }}
+        run: |
+          if [ -z "${BANNED_TERMS}" ]; then
+            echo "BANNED_TERMS secret not set; skipping."
+            exit 0
+          fi
+          status=0
+          if git grep -qIiE -e "${BANNED_TERMS}"; then
+            echo "::error::Tracked file contents match the banned-terms pattern:"
+            git grep -lIiE -e "${BANNED_TERMS}"
+            status=1
+          fi
+          if grep -qiE -e "${BANNED_TERMS}" < <(git ls-files); then
+            echo "::error::A tracked path matches the banned-terms pattern."
+            status=1
+          fi
+          [ "${status}" -eq 0 ] && echo "No matches."
+          exit "${status}"
+
+  scenario:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TIME_SCALE: "10"
+      EVIDENCE_DIR: evidence
+      KEEP_STACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: build images
+        run: docker compose build
+      - name: make test
+        run: |
+          start=$(date +%s)
+          make test
+          echo "scenario runtime: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: collect compose logs
+        if: failure()
+        run: docker compose --profile load --profile canary logs --no-color --timestamps > compose-logs.txt 2>&1 || true
+      - name: upload compose logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: compose-logs.txt
+          if-no-files-found: ignore
+      - name: upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence
+          path: evidence/
+          if-no-files-found: warn
+      - name: tear down
+        if: always()
+        run: make down
