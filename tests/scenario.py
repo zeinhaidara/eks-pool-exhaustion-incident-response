@@ -121,21 +121,20 @@ def main():
     cpu = simlib.db_cpu_percent()
     expect("DB CPU low", cpu < 25, f"{cpu}%")
     run("make triage", env={"EVIDENCE_DIR": f"{EVIDENCE}/triage", "TRIAGE_SINCE": "20s"})
-    app_first = simlib.gateway_window(10)[INGEST]["status"]
+    app_first = simlib.gateway_window(30)[INGEST]["status"]   # whole app-first phase, not one 10 s window
 
     # ---- ordering: pool gives up AFTER the gateway -> gateway answers 504, pool errors arrive orphaned
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "gateway-first"})
     time.sleep(15)
-    st = {}
-    for _ in range(6):
-        st = simlib.gateway_window(10)[INGEST]["status"]
-        if sum(n for c, n in st.items() if c >= 500):
+    st, err = {}, {"count": 0, "median_request_ms": 0.0}
+    for _ in range(8):   # observe until both signals are visible; predicates below are unchanged
+        st, err = simlib.gateway_window(20)[INGEST]["status"], simlib.ingest_errors(20)
+        if sum(n for c, n in st.items() if c >= 500) and err["count"]:
             break
-        time.sleep(3)
+        time.sleep(5)
     five = sum(n for c, n in st.items() if c >= 500)
     expect("gateway-first: failures are 504s", five > 0 and st.get(500, 0) <= 0.05 * five, str(st))
     expect("app-first had 500s from the app", app_first.get(500, 0) > 0, str(app_first))
-    err = simlib.ingest_errors(10)
     expect("gateway-first: pool errors arrive after gateway gave up", err["median_request_ms"] > gw_ms, str(err))
     with open(f"{EVIDENCE}/orderings.md", "w") as f:
         f.write("# Acquire timeout vs gateway timeout (v2.5.0 under the fault)\n\n"
