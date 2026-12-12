@@ -1,0 +1,72 @@
+x-sim: &sim
+  build: .
+  image: incident-sim:local
+
+x-sim-env: &sim-env
+  TIME_SCALE: ${TIME_SCALE:-10}
+  GATEWAY_TIMEOUT: ${GATEWAY_TIMEOUT:-30}       # production seconds
+  ACQUIRE_TIMEOUT: ${ACQUIRE_TIMEOUT:-29.4}     # production seconds, independent of the gateway timeout
+  UPSTREAM_TIMEOUT: "10"
+  POOL_MAX: "20"
+  INGEST_RPS: ${INGEST_RPS:-6}                 # production req/s on the ingest route
+  DB_DSN: postgresql://sim:sim@postgres:5432/sim
+
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_USER: sim
+      POSTGRES_PASSWORD: sim
+      POSTGRES_DB: sim
+    tmpfs: [/var/lib/postgresql/data]
+    volumes: ["./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sim -d sim"]
+      interval: 2s
+      retries: 30
+
+  upstream:
+    <<: *sim
+    command: ["python", "-m", "sim.upstream"]
+    environment: *sim-env
+    ports: ["127.0.0.1:${UPSTREAM_PORT:-8081}:8080"]
+
+  core:
+    <<: *sim
+    command: ["python", "-m", "sim.core"]
+    environment: *sim-env
+
+  ingest:
+    <<: *sim
+    command: ["python", "-m", "sim.ingest"]
+    environment:
+      <<: *sim-env
+      APP_VERSION: ${APP_VERSION:-v2.4.1}
+    depends_on:
+      postgres: {condition: service_healthy}
+    deploy: {replicas: 4}
+
+  gateway:
+    <<: *sim
+    command: ["python", "-m", "sim.gateway"]
+    environment: *sim-env
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8080}:8080"]
+    depends_on: [ingest, core]
+
+  loadgen:
+    <<: *sim
+    command: ["python", "-m", "sim.loadgen"]
+    environment: *sim-env
+    profiles: [load]
+    depends_on: [gateway]
+
+  ingest-canary:
+    <<: *sim
+    command: ["python", "-m", "sim.ingest"]
+    environment:
+      <<: *sim-env
+      APP_VERSION: ${CANARY_VERSION:-v2.4.1}
+    profiles: [canary]
+    depends_on:
+      postgres: {condition: service_healthy}
