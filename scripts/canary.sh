@@ -11,11 +11,10 @@ cd "$(dirname "$0")/.."
 [ -f .run/state.env ] && . .run/state.env
 export TIME_SCALE=${TIME_SCALE:-10} ORDERING=${ORDERING:-app-first}
 case "$ORDERING" in app-first) export ACQUIRE_TIMEOUT=${ACQUIRE_TIMEOUT:-29.4};; *) export ACQUIRE_TIMEOUT=${ACQUIRE_TIMEOUT:-30.6};; esac
-UP=http://127.0.0.1:${UPSTREAM_PORT:-8081}
 cmd=${1:?}; export CANARY_VERSION=${2:?}
-upstream() { curl -fsS -X POST "$UP/control" -d "{\"mode\":\"$1\",\"rate\":$2}" >/dev/null; }
-saved=$(curl -fsS "$UP/control")
-restore() { curl -fsS -X POST "$UP/control" -d "$saved" >/dev/null || true; docker compose --profile canary rm -sf ingest-canary >/dev/null 2>&1 || true; }
+upstream() { ./scripts/upstream-ctl.sh "{\"mode\":\"$1\",\"rate\":$2}" >/dev/null; }
+saved=$(./scripts/upstream-ctl.sh)
+restore() { ./scripts/upstream-ctl.sh "$saved" >/dev/null || true; docker compose --profile canary rm -sf ingest-canary >/dev/null 2>&1 || true; }
 trap restore EXIT
 docker compose --profile canary up -d --no-deps --force-recreate ingest-canary >/dev/null 2>&1
 sleep 4

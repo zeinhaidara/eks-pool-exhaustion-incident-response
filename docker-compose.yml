@@ -30,7 +30,6 @@ services:
     <<: *sim
     command: ["python", "-m", "sim.upstream"]
     environment: *sim-env
-    ports: ["127.0.0.1:${UPSTREAM_PORT:-8081}:8080"]
 
   core:
     <<: *sim
@@ -59,6 +58,7 @@ services:
     command: ["python", "-m", "sim.loadgen"]
     environment: *sim-env
     profiles: [load]
+    restart: unless-stopped   # runs until make down
     depends_on: [gateway]
 
   ingest-canary:
