@@ -1,0 +1,84 @@
+triage at 2026-12-12T00:39:05Z  version=v2.5.0 ordering=app-first time_scale=10 (1 real s = 10 production s)
+
+=== 1. gateway: per-route status counts, request time, upstream time (Insights: stats count(*) by route, status) ===
+route                  n   5xx   5xx%  status counts              p50ms   p95ms  avg upstream ms by status
+/api/v1/ingest      1107   327  29.5%  {200: 780, 500: 1, 504: 326}    1905    3004  {200: 1250.9, 500: 2941.8, 504: 3003.4}
+/api/v1/items        303     0   0.0%  {200: 303}                    22      23  {200: 21.8}
+/api/v1/status       303     0   0.0%  {200: 303}                    22      23  {200: 21.7}
+
+=== 2. ingest: docker compose logs ingest | grep -i 'pool exhausted' | head  (kubectl logs -l app=ingest ... equivalent) ===
+ingest-3  | {"ts": 1797035942.859, "level": "ERROR", "svc": "ingest", "pod": "a3ae24c88c2e", "msg": "PoolExhausted: cannot acquire connection from pool: pool exhausted (max=20 active=20 idle=0 waiting=33)", "route": "/api/v1/ingest", "status": 500, "request_ms": 2940.3, "version": "v2.5.0", "max": 20, "active": 20, "idle": 0, "waiting": 32}
+
+=== 3. ingest: pool-exhausted errors per bin (Insights: filter like /pool exhausted/ | stats count(*) by bin) ===
+pool-exhausted errors: 1 total, per 5s bin:
+  1797035940  1
+first lines:
+  {"ts": 1797035942.859, "level": "ERROR", "svc": "ingest", "pod": "a3ae24c88c2e", "msg": "PoolExhausted: cannot acquire connection from pool: pool exhausted (max=20 active=20 idle=0 waiting=33)", "route": "/api/v1/ingest", "status": 500, "request_ms": 2940.3, "version": "v2.5.0", "max": 20, "active": 20, "idle": 0, "waiting": 32}
+
+=== 4. pool state per replica (/metrics) ===
+{"version": "v2.5.0", "pool": {"max": 20, "active": 20, "idle": 0, "waiting": 33}}
+{"version": "v2.5.0", "pool": {"max": 20, "active": 16, "idle": 4, "waiting": 0}}
+{"version": "v2.5.0", "pool": {"max": 20, "active": 20, "idle": 0, "waiting": 40}}
+{"version": "v2.5.0", "pool": {"max": 20, "active": 16, "idle": 4, "waiting": 0}}
+
+=== 5. database: connection states (psql) ===
+        state        | count 
+---------------------+-------
+                     |     5
+ active              |     1
+ idle in transaction |    70
+ idle                |    10
+(4 rows)
+
+
+=== 6. database CPU (docker stats, 100% = one core) ===
+postgres cpu=2.95%
+
+=== 7. thread dump of ingest replica 1: where are request threads? (jcmd Thread.print equivalent) ===
+  50 File "/app/sim/ingest.py", line 65
+  30 File "/app/sim/versions/v2_5_0.py", line 19
+  30 File "/app/sim/pool.py", line 71
+  30 File "/app/sim/pool.py", line 42
+  20 File "/app/sim/versions/v2_5_0.py", line 21
+  18 File "/app/sim/versions/v2_5_0.py", line 11
+  18 File "/app/sim/ingest.py", line 39
+   2 File "/app/sim/versions/v2_5_0.py", line 15
+
+=== 8. what changed: diff v2.4.1 -> v2.5.0 (git log/grep equivalent) ===
+--- sim/versions/v2_4_1.py	2026-12-11 18:30:13
++++ sim/versions/v2_5_0.py	2026-12-11 18:30:13
+@@ -1,14 +1,26 @@
+-"""v2.4.1 (stable): one upstream attempt, no DB connection held while waiting on it."""
++"""v2.5.0 (regression): added retry logic for upstream timeouts."""
++import time
+ 
++MAX_ATTEMPTS = 3
++BACKOFF = 1.0   # production seconds, multiplied by the attempt number
+ 
++
++def fetch_with_retry(ctx):
++    for attempt in range(1, MAX_ATTEMPTS + 1):
++        try:
++            return ctx.fetch_upstream()
++        except TimeoutError:
++            if attempt == MAX_ATTEMPTS:
++                return None
++            time.sleep(ctx.scaled(BACKOFF * attempt))
++
++
+ def ingest(ctx, item):
+-    try:
+-        enrichment = ctx.fetch_upstream()          # no connection held here
+-    except TimeoutError:
+-        enrichment = None                          # fail fast, degrade gracefully
+-    with ctx.db() as conn:                         # connection held only for the write
++    with ctx.db() as conn:                         # connection checked out first...
++        conn.execute("insert into items (key, status) values (%s, 'pending')", (item["key"],))
++        enrichment = fetch_with_retry(ctx)         # ...and held across every retry
+         conn.execute(
+-            "insert into items (key, enrichment, status) values (%s, %s, 'done')",
+-            (item["key"], ctx.as_json(enrichment)),
++            "update items set enrichment = %s, status = 'done' where key = %s",
++            (ctx.as_json(enrichment), item["key"]),
+         )
+     return {"key": item["key"], "enriched": enrichment is not None}

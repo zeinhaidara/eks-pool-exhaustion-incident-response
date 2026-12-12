@@ -83,12 +83,13 @@ def write_prevention(rows, fill, rep_short, rep_long, rep_fill):
                     f"| {r.get('saturation')} | {r.get('max_waiting')} |\n")
         f.write("\nThe smoke test passes v2.5.0 because with a healthy upstream no retry ever runs: "
                 "the connection is held for ~20 ms. Only a fault (slow or flaky upstream) exposes it.\n")
+    first_err = ("- First client-visible error: none inside the window.\n" if rep_fill.get("first_error_s") is None
+                 else f"- First client-visible error: {rep_fill.get('first_error_s')} production s.\n")
     with open(f"{EVIDENCE}/pool-fill.md", "w") as f:
         f.write("# Measured pool-fill time (v2.5.0, one replica, cold pool, upstream flaky 60%)\n\n"
                 f"- Pool reached active=max after **{rep_fill.get('fill_s')} production s** "
                 f"({round((rep_fill.get('fill_s') or 0) / ts, 1)} real s at TIME_SCALE={ts:g}).\n"
-                f"- First client-visible error: {rep_fill.get('first_error_s')} production s "
-                "(fill time + pool acquire timeout, if the load keeps the pool saturated).\n"
+                f"{first_err}"
                 f"- A canary window of {rep_short.get('window_s')} s saw saturation {rep_short.get('saturation')} and passed; "
                 f"a window of {rep_long.get('window_s')} s saw saturation {rep_long.get('saturation')}, "
                 f"{rep_long.get('max_waiting')} waiters, p95 {rep_long.get('p95_ms')} ms and failed.\n"
@@ -145,8 +146,9 @@ def main():
                 f"| app-first | just below gateway | {app_first} | see triage | < gateway timeout (answers first) |\n"
                 f"| gateway-first | just above gateway | {st} | {err['count']} "
                 f"| {err['median_request_ms']} (after the gateway gave up) |\n\n"
-                "app-first matches a ~30 s failure that the gateway logs as the backend's own 500. "
-                "gateway-first yields 504s and the app's errors arrive orphaned.\n")
+                "Only app-first produces the backend's own 500 at ~30 s, but even there 504s dominate: requests "
+                "that win a connection late cannot finish before the gateway deadline. gateway-first yields only "
+                "504s, and the app's pool errors arrive after the gateway has given up.\n")
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "app-first"})
 
     # ---- rollback recovers (upstream fault is still active)
