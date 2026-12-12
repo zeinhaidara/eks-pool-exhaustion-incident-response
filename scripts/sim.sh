@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 mkdir -p .run
 STATE=.run/state.env
 ENV_ORDERING=${ORDERING:-}; ENV_TS=${TIME_SCALE:-}
+# shellcheck source=/dev/null
 [ -f "$STATE" ] && . "$STATE"
 ORDERING=${ENV_ORDERING:-${ORDERING:-}}; TIME_SCALE=${ENV_TS:-${TIME_SCALE:-}}
 APP_VERSION=${APP_VERSION:-v2.4.1}; ORDERING=${ORDERING:-app-first}; TIME_SCALE=${TIME_SCALE:-10}

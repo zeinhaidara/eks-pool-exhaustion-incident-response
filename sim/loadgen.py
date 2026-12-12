@@ -11,7 +11,11 @@ from collections import Counter
 
 from sim.common import TIME_SCALE, scaled
 
-ROUTES = [("POST", "/api/v1/ingest", float(os.environ.get("INGEST_RPS", "6"))), ("GET", "/api/v1/status", 1.5), ("GET", "/api/v1/items", 1.5)]
+ROUTES = [
+    ("POST", "/api/v1/ingest", float(os.environ.get("INGEST_RPS", "6"))),
+    ("GET", "/api/v1/status", 1.5),
+    ("GET", "/api/v1/items", 1.5),
+]
 
 
 async def request(host, port, method, path, timeout):

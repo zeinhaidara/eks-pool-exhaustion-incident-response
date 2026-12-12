@@ -7,6 +7,7 @@
 # Gate: error rate <= 5%, p95 <= half the gateway timeout, pool saturation (active/max) <= 0.8, no waiters.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=/dev/null
 [ -f .run/state.env ] && . .run/state.env
 export TIME_SCALE=${TIME_SCALE:-10} ORDERING=${ORDERING:-app-first}
 case "$ORDERING" in app-first) export ACQUIRE_TIMEOUT=${ACQUIRE_TIMEOUT:-29.4};; *) export ACQUIRE_TIMEOUT=${ACQUIRE_TIMEOUT:-30.6};; esac
