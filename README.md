@@ -30,6 +30,7 @@ make rollback     # back to v2.4.1, fault still active
 make verify       # exits non-zero unless ingest has recovered
 make down
 ```
+`make live` prints the URL of an optional live view (pool use per replica, 5xx rate, deploy and rollback markers). Open it before `make deploy-bad`.
 `make test` runs the whole scenario unattended (about 8 minutes). `make smoke`, `make fault-test` and `make canary` are the pre-release checks. `make evidence` regenerates `evidence/`.
 
 ## What you see

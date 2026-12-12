@@ -59,6 +59,7 @@ services:
     command: ["python", "-m", "sim.loadgen"]
     environment: *sim-env
     profiles: [load]
+    ports: ["127.0.0.1:${LIVE_PORT:-8090}:8090"]   # live view; unused by the scenario
     depends_on: [gateway]
 
   ingest-canary:

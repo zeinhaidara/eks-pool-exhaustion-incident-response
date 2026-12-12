@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import os
+import socket
 import time
 from collections import Counter
 
@@ -53,15 +54,68 @@ async def poll_pool(host, port, t0, stop, samples):
         await asyncio.sleep(scaled(1))
 
 
-async def drive(host, port, method, path, rate, stop, results, timeout):
+async def drive(host, port, method, path, rate, stop, results, timeout, on_done=None):
     interval, nxt, tasks = 1.0 / rate, time.monotonic(), set()
     while time.monotonic() < stop:
         t = asyncio.create_task(request(host, port, method, path, timeout))
         tasks.add(t)
-        t.add_done_callback(lambda d: (tasks.discard(d), results.append(d.result())))
+        t.add_done_callback(lambda d: (tasks.discard(d), results.append(d.result()), on_done and on_done(path, d.result()[0])))
         nxt += interval
         await asyncio.sleep(max(0, nxt - time.monotonic()))
     await asyncio.gather(*tasks)
+
+
+class Live:
+    """What the live view shows: per-second request counts, replica pool state, version changes."""
+    def __init__(self):
+        self.sec, self.replicas, self.version, self.events = {}, [], None, []
+
+    def record(self, path, status):
+        b = self.sec.setdefault(int(time.time()), [0, 0, 0, 0])
+        i = 0 if path.endswith("/ingest") else 2
+        b[i] += 1
+        b[i + 1] += status >= 500
+
+    def state(self):
+        now = int(time.time())
+        self.sec = {k: v for k, v in self.sec.items() if k > now - 150}
+        return {"now": now, "version": self.version, "replicas": self.replicas, "events": self.events[-6:],
+                "series": [[t, *self.sec.get(t, [0, 0, 0, 0])] for t in range(now - 90, now)]}
+
+
+async def watch(live):
+    """Once a second: read every ingest replica's /metrics; note when the running version changes."""
+    while True:
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo("ingest", 8080, type=socket.SOCK_STREAM)
+            got = await asyncio.gather(*(asyncio.wait_for(get_json(a, 8080, "/metrics"), 0.8)
+                                         for a in sorted({i[4][0] for i in infos})), return_exceptions=True)
+            live.replicas = [g for g in got if isinstance(g, dict)]
+            top = Counter(r["version"] for r in live.replicas).most_common(1)
+            if top and top[0][0] != live.version:
+                if live.version:
+                    live.events.append({"t": time.time(), "from": live.version, "to": top[0][0]})
+                live.version = top[0][0]
+        except OSError:
+            pass
+        await asyncio.sleep(1)
+
+
+async def serve_live(live, port=8090):
+    page = os.path.join(os.path.dirname(__file__), "live.html")
+
+    async def handle(reader, writer):
+        path = (await reader.readline()).decode().split(" ")[1:2] or ["/"]
+        while (await reader.readline()).strip():
+            pass
+        if path[0].startswith("/state"):
+            body, kind = json.dumps(live.state()).encode(), "application/json"
+        else:
+            body, kind = open(page, "rb").read(), "text/html"
+        writer.write(f"HTTP/1.0 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+        await writer.drain()
+        writer.close()
+    return await asyncio.start_server(handle, "0.0.0.0", port)
 
 
 def report(results, t0, samples=(), window=0):
@@ -106,7 +160,10 @@ async def main():
         return
     results = collections.deque(maxlen=100)   # endless mode keeps no history
     stop = time.monotonic() + 10 ** 9
-    await asyncio.gather(*(drive(host, int(port), m, p, r * TIME_SCALE, stop, results, timeout) for m, p, r in ROUTES))
+    live = Live()
+    live.server = await serve_live(live)   # keep a reference or the listener is garbage-collected
+    await asyncio.gather(watch(live), *(drive(host, int(port), m, p, r * TIME_SCALE, stop, results, timeout, live.record)
+                                        for m, p, r in ROUTES))
 
 
 asyncio.run(main())

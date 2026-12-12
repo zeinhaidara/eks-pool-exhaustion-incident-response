@@ -4,7 +4,7 @@
 #   ORDERING=gateway-first make deploy-bad   pool gives up after the gateway instead of before (default: app-first)
 SIM := ./scripts/sim.sh
 
-.PHONY: baseline deploy-bad triage rollback verify canary fault-test smoke evidence test down diff
+.PHONY: baseline deploy-bad triage rollback verify canary fault-test smoke evidence test down diff live
 baseline:
 	$(SIM) up
 	$(SIM) fault flaky 0.05
@@ -41,6 +41,9 @@ evidence:
 
 test:
 	python3 tests/scenario.py
+
+live:
+	@echo "Live view: http://127.0.0.1:$${LIVE_PORT:-8090}  (start with make baseline; optional, nothing depends on it)"
 
 diff:
 	diff -u sim/versions/v2_4_1.py sim/versions/v2_5_0.py || true

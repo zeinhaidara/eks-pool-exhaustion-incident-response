@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Incident live view</title>
+<style>
+  :root { --bad:#ff5c5c; --ok:#58e07a; --warn:#ffc233; --dim:#b8c0cc; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px 32px; background:#000; color:#fff; font:28px/1.25 system-ui, sans-serif; }
+  header { display:flex; align-items:baseline; gap:32px; margin-bottom:16px; }
+  h1 { margin:0; font-size:34px; color:var(--dim); font-weight:600; }
+  #ver { font-size:72px; font-weight:700; }
+  #cols { display:grid; grid-template-columns: 1.4fr 1fr; gap:40px; }
+  .rep { margin:10px 0 18px; }
+  .rep .lbl { display:flex; justify-content:space-between; color:var(--dim); }
+  .rep .lbl b { color:#fff; }
+  .track { height:34px; background:#222; border:2px solid #666; }
+  .fill { height:100%; width:0; background:var(--ok); }
+  .big { margin:6px 0 22px; }
+  .big span { display:block; color:var(--dim); font-size:26px; }
+  .big b { font-size:110px; line-height:1; }
+  canvas { width:100%; height:380px; margin-top:8px; border:2px solid #666; background:#0a0a0a; }
+  #legend { color:var(--dim); font-size:24px; }
+  #legend i { display:inline-block; width:36px; height:6px; margin:0 8px 4px 20px; }
+</style></head>
+<body>
+<header><h1>Running version</h1><div id="ver">...</div></header>
+<div id="cols">
+  <div><h1>Ingest replicas: pool in use</h1><div id="reps"></div></div>
+  <div>
+    <div class="big"><span>Ingest 5xx, last 5 s</span><b id="bad">-</b></div>
+    <div class="big"><span>Other routes 5xx, last 5 s</span><b id="oth">-</b></div>
+  </div>
+</div>
+<canvas id="c" width="1800" height="380"></canvas>
+<div id="legend"><i style="background:var(--bad)"></i>ingest 5xx %<i style="background:#4dd0e1"></i>other routes 5xx % (last 90 s, 5 s rolling)</div>
+<script>
+const $ = id => document.getElementById(id), W = 90, R = 5;
+const pct = (rows, i, k) => { const n = rows.slice(i - R + 1, i + 1).reduce((a, r) => a + r[k], 0),
+  e = rows.slice(i - R + 1, i + 1).reduce((a, r) => a + r[k + 1], 0); return n ? 100 * e / n : 0; };
+const newer = (a, b) => { const x = a.slice(1).split('.').map(Number), y = b.slice(1).split('.').map(Number);
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+
+function bars(reps) {
+  $('reps').innerHTML = reps.map((r, i) => {
+    const p = r.pool, f = p.active / p.max, col = f >= 1 ? 'var(--bad)' : f > 0.7 ? 'var(--warn)' : 'var(--ok)';
+    return `<div class="rep"><div class="lbl"><span>ingest-${i + 1}</span><span><b>${p.active}/${p.max}</b> &nbsp; waiting <b>${p.waiting}</b></span></div>
+      <div class="track"><div class="fill" style="width:${100 * f}%;background:${col}"></div></div></div>`;
+  }).join('') || '<p>no replicas reachable</p>';
+}
+
+function chart(s) {
+  const c = $('c'), g = c.getContext('2d'), w = c.width, h = c.height, L = 70, B = 30;
+  g.clearRect(0, 0, w, h); g.font = '24px system-ui'; g.lineWidth = 2;
+  const x = i => L + (w - L - 10) * i / (W - 1), y = v => 10 + (h - B - 20) * (1 - v / 100);
+  for (const v of [0, 25, 50, 75, 100]) {
+    g.strokeStyle = '#444'; g.beginPath(); g.moveTo(L, y(v)); g.lineTo(w - 10, y(v)); g.stroke();
+    g.fillStyle = '#b8c0cc'; g.fillText(v + '%', 8, y(v) + 8);
+  }
+  for (const [k, col] of [[3, '#4dd0e1'], [1, '#ff5c5c']]) {
+    g.strokeStyle = col; g.lineWidth = 5; g.beginPath();
+    s.series.forEach((r, i) => { const v = pct(s.series, i, k); i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v)); });
+    g.stroke();
+  }
+  g.lineWidth = 2; g.setLineDash([8, 6]);
+  for (const e of s.events) {
+    const i = (e.t - (s.now - W)) / 1 ; if (i < 0 || i > W - 1) continue;
+    g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(x(i), 10); g.lineTo(x(i), h - B); g.stroke();
+    g.fillStyle = '#fff'; g.fillText((newer(e.to, e.from) > 0 ? 'deploy ' : 'rollback ') + e.to, Math.min(x(i) + 8, w - 260), 40);
+  }
+  g.setLineDash([]); g.fillStyle = '#b8c0cc'; g.fillText('-90 s', L, h - 6); g.fillText('now', w - 70, h - 6);
+}
+
+async function tick() {
+  try {
+    const s = await (await fetch('/state')).json(), n = s.series.length - 1;
+    $('ver').textContent = s.version || '?';
+    bars(s.replicas);
+    const bad = pct(s.series, n, 1), oth = pct(s.series, n, 3);
+    $('bad').textContent = bad.toFixed(0) + '%'; $('bad').style.color = bad >= 15 ? 'var(--bad)' : 'var(--ok)';
+    $('oth').textContent = oth.toFixed(0) + '%'; $('oth').style.color = oth >= 5 ? 'var(--bad)' : 'var(--ok)';
+    chart(s);
+  } catch (e) { $('ver').textContent = 'no data'; }
+}
+setInterval(tick, 1000); tick();
+</script>
+</body></html>
