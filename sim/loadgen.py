@@ -73,14 +73,12 @@ def report(results, t0, samples=(), window=0):
     total = len(results)
     bad = [done - t0 for s, _, done in results if s == 0 or s >= 500]
     full = [t for t, p in samples if p["active"] >= p["max"]]
-    gate = [t for t, p in samples if p["active"] > 0.8 * p["max"]]
     return {"requests": total, "status": dict(codes), "window_s": window,
             "error_rate": round(sum(1 for s, _, _ in results if s == 0 or s >= 500) / max(total, 1), 3),
             "p95_ms": round(lat[int(0.95 * (total - 1))], 1) if lat else None,
             "saturation": round(max((p["active"] / p["max"] for _, p in samples), default=0), 2),
             "max_waiting": max((p["waiting"] for _, p in samples), default=0),
             "fill_s": round(min(full) * TIME_SCALE, 1) if full else None,
-            "gate_s": round(min(gate) * TIME_SCALE, 1) if gate else None,
             "first_error_s": round(min(bad) * TIME_SCALE, 1) if bad else None}
 
 
