@@ -17,6 +17,9 @@ sec() { echo; echo "=== $* ==="; }
   . .run/state.env 2>/dev/null
   echo "triage at $(date -u +%FT%TZ)  version=${APP_VERSION:-?} ordering=${ORDERING:-?} time_scale=${TIME_SCALE:-?} (1 real s = ${TIME_SCALE:-?} production s)"
 
+  [ "$(docker compose logs --no-log-prefix --since 10s gateway 2>/dev/null | wc -l)" -gt 0 ] ||
+    echo "WARNING: no request reached the gateway in the last 10 s, so pools and sessions below are idle; start load with: docker compose --profile load up -d loadgen"
+
   sec "1. gateway: per-route status counts, request time, upstream time (Insights: stats count(*) by route, status)"
   docker compose logs --no-log-prefix --since "$SINCE" gateway | python3 tools/logstats.py gateway
 
