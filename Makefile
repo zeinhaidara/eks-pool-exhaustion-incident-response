@@ -1,10 +1,14 @@
 # Incident simulation. Fast mode by default: TIME_SCALE=10 runs the 30 s gateway timeout as 3 s.
 #   make test                  full unattended scenario
+#   make demo                  narrated walkthrough (DEMO_PAUSE=1 to step with Enter)
 #   make baseline / deploy-bad / triage / rollback / verify / canary / down
 #   ORDERING=gateway-first make deploy-bad   pool gives up after the gateway instead of before (default: app-first)
 SIM := ./scripts/sim.sh
 
-.PHONY: baseline deploy-bad triage rollback verify canary fault-test smoke evidence test down diff live
+.PHONY: demo baseline deploy-bad triage rollback verify canary fault-test smoke evidence test down diff live
+demo:
+	./scripts/demo.sh
+
 baseline:
 	$(SIM) up
 	$(SIM) fault flaky 0.05
