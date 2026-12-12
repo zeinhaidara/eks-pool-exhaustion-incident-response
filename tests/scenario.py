@@ -121,10 +121,17 @@ def main():
     cpu = simlib.db_cpu_percent()
     expect("DB CPU low", cpu < 25, f"{cpu}%")
     run("make triage", env={"EVIDENCE_DIR": f"{EVIDENCE}/triage", "TRIAGE_SINCE": "20s"})
-    app_first = simlib.gateway_window(30)[INGEST]["status"]   # whole app-first phase, not one 10 s window
-    app_errs = simlib.ingest_errors(30)
-
-    # ---- ordering: pool gives up AFTER the gateway -> gateway answers 504, pool errors arrive orphaned
+    # ---- ordering. A fully slow external API (rate 1.0) gives pool pressure no matter how fast the machine is,
+    # so these checks do not depend on the 60% flaky load level.
+    run("scripts/sim.sh fault slow 1.0")
+    time.sleep(10)
+    app_first, app_errs = {}, {"count": 0, "median_request_ms": 0.0}
+    for _ in range(8):
+        app_first, app_errs = simlib.gateway_window(20)[INGEST]["status"], simlib.ingest_errors(20)
+        if app_errs["count"]:
+            break
+        time.sleep(5)
+    # pool gives up AFTER the gateway -> gateway answers 504, pool errors arrive orphaned
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "gateway-first"})
     time.sleep(15)
     st, err = {}, {"count": 0, "median_request_ms": 0.0}
@@ -151,6 +158,7 @@ def main():
                 "app-first matches a ~30 s failure that the gateway logs as the backend's own 500. "
                 "gateway-first yields 504s and the app's errors arrive orphaned.\n")
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "app-first"})
+    run("scripts/sim.sh fault flaky 0.6")   # back to the incident condition
 
     # ---- rollback recovers (upstream fault is still active)
     run("make rollback")
@@ -184,14 +192,15 @@ def main():
     expect("pool fills under the fault (measured)", fill is not None,
            f"fill={fill} production s, first_error={rep.get('first_error_s')}")
     fill = fill or 60
+    gate_s = rep.get("gate_s") or fill   # when saturation first exceeds the gate's 80%
     NOTES["fill"] = (fill, rep)
-    short, long_ = max(5, round(0.4 * fill)), min(240, max(60, round(2.5 * fill)))
-    for _ in range(2):
+    short, long_ = max(5, round(0.4 * gate_s)), min(240, max(60, round(2.5 * fill)))
+    for _ in range(3):   # the pool fills at a random pace; a false pass needs one run slower than the measured one
         ok, rep_s = canary("canary", "v2.5.0", short)
         if ok:
             break
-    rows.append((f"canary window {short}s (< fill {fill}s)", "v2.5.0", short, ok, rep_s))
-    expect(f"canary window {short}s < fill time FALSELY passes v2.5.0", ok, str(rep_s.get("saturation")))
+    rows.append((f"canary window {short}s (< saturation gate {gate_s}s)", "v2.5.0", short, ok, rep_s))
+    expect(f"canary window {short}s < pool-fill time FALSELY passes v2.5.0", ok, str(rep_s.get("saturation")))
     ok, rep_l = canary("canary", "v2.5.0", long_)
     rows.append((f"canary window {long_}s (> fill {fill}s)", "v2.5.0", long_, ok, rep_l))
     expect(f"canary window {long_}s > fill time fails v2.5.0", not ok,
