@@ -31,6 +31,7 @@ make verify       # exits non-zero unless ingest has recovered
 make down
 ```
 `make live` prints the URL of an optional live view (pool use per replica, 5xx rate, deploy and rollback markers). Open it before `make deploy-bad`.
+`make demo` is a narrated walkthrough of the steps above (about 2 minutes; `DEMO_PAUSE=1` waits for Enter, `DEMO_FAST=1` shortens the waits).
 `make test` runs the whole scenario unattended (about 8 minutes). `make smoke`, `make fault-test` and `make canary` are the pre-release checks. `make evidence` regenerates `evidence/`.
 
 ## What you see
@@ -61,4 +62,5 @@ This is a simulation, not EKS.
 - Compose stands in for Kubernetes and ArgoCD; a deploy is a container recreate.
 - The services are Python, not a JVM, with a small custom pool.
 - The 5xx rate is load-sensitive near pool capacity. In `app-first`, 504s still outnumber 500s. At 3 req/s, 35–41% of ingest requests still fail, all as 504s with no pool saturation (three retries exceed the gateway timeout on their own); at 12 req/s the pools are full with about 95 waiters per replica and 80% fail, mostly as the app's own 500s.
+- Status mix: the simulation produces mostly gateway 504s with a minority of pool-exhausted 500s, while the scenario reports 500s at about 30 s; cause and fix are the same either way (see [orderings](evidence/orderings.md)).
 - Timings are compressed by `TIME_SCALE`. Tests assert bands, not exact timings.
