@@ -60,8 +60,8 @@ def canary(cmd, version, *extra):
     line = f"./scripts/canary.sh {cmd} {version} {' '.join(map(str, extra))}"
     print(f"\n$ {line}", flush=True)
     r = subprocess.run(line, shell=True, capture_output=True, text=True)
-    print("\n".join(l for l in r.stdout.splitlines() if l.startswith(("REPORT", cmd))), flush=True)
-    rep = next((json.loads(l[7:]) for l in r.stdout.splitlines() if l.startswith("REPORT ")), {})
+    print("\n".join(ln for ln in r.stdout.splitlines() if ln.startswith(("REPORT", cmd))), flush=True)
+    rep = next((json.loads(ln[7:]) for ln in r.stdout.splitlines() if ln.startswith("REPORT ")), {})
     return r.returncode == 0, rep
 
 
@@ -76,7 +76,8 @@ def write_prevention(rows, fill, rep_short, rep_long, rep_fill):
     with open(f"{EVIDENCE}/prevention.md", "w") as f:
         f.write(f"# Pre-release checks vs the regression\n\nTIME_SCALE={ts:g}; seconds below are production seconds "
                 f"(real seconds x {ts:g}). Gate: errors<=5%, p95<=15 s equivalent, pool saturation<=0.8, no waiters.\n\n"
-                "| check | version | window | verdict | errors | p95 ms (real) | max pool active/max | max waiters |\n|---|---|---|---|---|---|---|---|\n")
+                "| check | version | window | verdict | errors | p95 ms (real) | max pool active/max | max waiters |\n"
+                "|---|---|---|---|---|---|---|---|\n")
         for name, version, window, ok, r in rows:
             f.write(f"| {name} | {version} | {window} | {'PASS' if ok else 'FAIL'} | {r.get('error_rate')} | {r.get('p95_ms')} "
                     f"| {r.get('saturation')} | {r.get('max_waiting')} |\n")
@@ -120,28 +121,30 @@ def main():
     cpu = simlib.db_cpu_percent()
     expect("DB CPU low", cpu < 25, f"{cpu}%")
     run("make triage", env={"EVIDENCE_DIR": f"{EVIDENCE}/triage", "TRIAGE_SINCE": "20s"})
-    app_first = simlib.gateway_window(10)[INGEST]["status"]
+    app_first = simlib.gateway_window(30)[INGEST]["status"]   # whole app-first phase, not one 10 s window
 
     # ---- ordering: pool gives up AFTER the gateway -> gateway answers 504, pool errors arrive orphaned
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "gateway-first"})
     time.sleep(15)
-    st = {}
-    for _ in range(6):
-        st = simlib.gateway_window(10)[INGEST]["status"]
-        if sum(n for c, n in st.items() if c >= 500):
+    st, err = {}, {"count": 0, "median_request_ms": 0.0}
+    for _ in range(8):   # observe until both signals are visible; predicates below are unchanged
+        st, err = simlib.gateway_window(20)[INGEST]["status"], simlib.ingest_errors(20)
+        if sum(n for c, n in st.items() if c >= 500) and err["count"]:
             break
-        time.sleep(3)
+        time.sleep(5)
     five = sum(n for c, n in st.items() if c >= 500)
     expect("gateway-first: failures are 504s", five > 0 and st.get(500, 0) <= 0.05 * five, str(st))
     expect("app-first had 500s from the app", app_first.get(500, 0) > 0, str(app_first))
-    err = simlib.ingest_errors(10)
     expect("gateway-first: pool errors arrive after gateway gave up", err["median_request_ms"] > gw_ms, str(err))
     with open(f"{EVIDENCE}/orderings.md", "w") as f:
         f.write("# Acquire timeout vs gateway timeout (v2.5.0 under the fault)\n\n"
                 f"Gateway timeout = {gw_ms:.0f} ms real (30 s at TIME_SCALE).\n\n"
-                "| ordering | acquire timeout | gateway status counts | pool errors in ingest logs | median ingest error request_ms |\n|---|---|---|---|---|\n"
+                "| ordering | acquire timeout | gateway status counts | pool errors in ingest logs "
+                "| median ingest error request_ms |\n"
+                "|---|---|---|---|---|\n"
                 f"| app-first | just below gateway | {app_first} | see triage | < gateway timeout (answers first) |\n"
-                f"| gateway-first | just above gateway | {st} | {err['count']} | {err['median_request_ms']} (after the gateway gave up) |\n\n"
+                f"| gateway-first | just above gateway | {st} | {err['count']} "
+                f"| {err['median_request_ms']} (after the gateway gave up) |\n\n"
                 "app-first matches a ~30 s failure that the gateway logs as the backend's own 500. "
                 "gateway-first yields 504s and the app's errors arrive orphaned.\n")
     run("scripts/sim.sh deploy v2.5.0", env={"ORDERING": "app-first"})
@@ -163,22 +166,24 @@ def main():
     rows = []
     for version, want_pass in (("v2.5.0", True), ("v2.4.1", True), ("v2.5.1", True)):
         ok, rep = canary("smoke", version)
-        rows.append((f"smoke, healthy upstream", version, "-", ok, rep))
+        rows.append(("smoke, healthy upstream", version, "-", ok, rep))
         expect(f"smoke test (healthy upstream) passes {version}", ok == want_pass, str(rep.get("status")))
     for version, want_pass in (("v2.5.0", False), ("v2.4.1", True), ("v2.5.1", True)):
         ok, rep = canary("fault-test", version)
         rows.append(("fault injection, slow upstream", version, 120, ok, rep))
         expect(f"fault injection {'passes' if want_pass else 'fails'} {version}", ok == want_pass,
-               f"err={rep.get('error_rate')} p95={rep.get('p95_ms')} sat={rep.get('saturation')} waiting={rep.get('max_waiting')}")
+               f"err={rep.get('error_rate')} p95={rep.get('p95_ms')} "
+               f"sat={rep.get('saturation')} waiting={rep.get('max_waiting')}")
 
     # canary under the production fault (upstream flaky 60%): window vs pool-fill time
     ok, rep = canary("canary", "v2.5.0", 240)
     fill = rep.get("fill_s")
-    expect("pool fills under the fault (measured)", fill is not None, f"fill={fill} production s, first_error={rep.get('first_error_s')}")
+    expect("pool fills under the fault (measured)", fill is not None,
+           f"fill={fill} production s, first_error={rep.get('first_error_s')}")
     fill = fill or 60
     NOTES["fill"] = (fill, rep)
     short, long_ = max(5, round(0.4 * fill)), min(240, max(60, round(2.5 * fill)))
-    for attempt in range(2):
+    for _ in range(2):
         ok, rep_s = canary("canary", "v2.5.0", short)
         if ok:
             break
@@ -194,7 +199,8 @@ def main():
         expect(f"canary window {long_}s passes {version}", ok)
     write_prevention(rows, fill, rep_s, rep_l, rep)
 
-    run("make down", check=False)
+    if not os.environ.get("KEEP_STACK"):   # CI keeps the stack up to collect logs, then tears down
+        run("make down", check=False)
     if FAILS:
         print("\nFAILED:\n  " + "\n  ".join(FAILS))
         sys.exit(1)

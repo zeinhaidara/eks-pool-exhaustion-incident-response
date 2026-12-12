@@ -7,12 +7,13 @@
 #   git log/grep v2.4.1..v2.5.0             ->  diff of sim/versions/
 #   argocd app history / kubectl rollout    ->  n/a locally (the Makefile deploy/rollback targets stand in)
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 OUT=${EVIDENCE_DIR:-evidence/triage}
 SINCE=${TRIAGE_SINCE:-60s}
 mkdir -p "$OUT"
 sec() { echo; echo "=== $* ==="; }
 {
+  # shellcheck source=/dev/null
   . .run/state.env 2>/dev/null
   echo "triage at $(date -u +%FT%TZ)  version=${APP_VERSION:-?} ordering=${ORDERING:-?} time_scale=${TIME_SCALE:-?} (1 real s = ${TIME_SCALE:-?} production s)"
 
